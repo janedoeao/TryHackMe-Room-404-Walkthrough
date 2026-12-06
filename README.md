@@ -61,48 +61,19 @@ nmap -sC -sV -oN nmap/initial 10.48.139.10
 - `-sV` — Probes open ports to determine service names and exact software versions.
 - `-oN nmap/initial` — Saves the scan output in normal human-readable format to `nmap/initial`.
 
-**Evidence (Screenshot & Captured Output):**
+**Evidence & Captured Output:**
 
 ![Nmap scan results](images/02-nmap-scan.png)
 
-```text
-Starting Nmap 7.94SVN ( https://nmap.org ) at 2026-11-27 09:51 UTC
-Nmap scan report for ip-10-48-139-10.ap-south-1.compute.internal (10.48.139.10)
-Host is up (0.00024s latency).
-Not shown: 998 closed tcp ports (reset)
-PORT     STATE SERVICE    VERSION
-22/tcp   open  ssh        OpenSSH 9.6p1 Ubuntu 3ubuntu13.16 (Ubuntu Linux; protocol 2.0)
-| ssh-hostkey:
-|   256 c8:77:a6:72:14:17:4a:44:2b:28:1c:e3:9e:c8:69:de (ECDSA)
-|_  256 d0:8f:55:5f:ec:50:a8:a5:cb:a2:03:9c:df:0d:0a:b1 (ED25519)
-8080/tcp open  http-proxy Werkzeug/3.0.1 Python/3.12.3
-| http-git:
-|   10.48.139.10:8080/.git/
-|     Git repository found!
-|     Repository description: Unnamed repository; edit this file 'description' to name the...
-|_    Last commit message: initial Byte Lotus guest platform
-|_http-server-header: Werkzeug/3.0.1 Python/3.12.3
-| fingerprint-strings:
-|   GetRequest:
-|     HTTP/1.1 200 OK
-|     Server: Werkzeug/3.0.1 Python/3.12.3
-|     Date: Fri, 27 Nov 2026 09:51:25 GMT
-|     Content-Disposition: inline; filename=index.html
-|     Content-Type: text/html; charset=utf-8
-|     Content-Length: 2554
-|     Last-Modified: Mon, 27 Jul 2026 19:43:44 GMT
-|     Cache-Control: no-cache
-|_    ETag: "1785181424.0404325-2554-684658429"
-```
-
 **Findings & Analysis:**
-- **Port `22/tcp` (SSH):** Running `OpenSSH 9.6p1 Ubuntu 3ubuntu13.16` (indicating an Ubuntu 24.04 host). SSH requires valid credentials or a private key, so it cannot be exploited yet—we note it as a potential post-exploitation vector if credentials are uncovered later.
-- **Port `8080/tcp` (HTTP):** Running `Werkzeug/3.0.1 Python/3.12.3`, a Python WSGI development/utility server serving static/application files (`index.html`, `2554` bytes). Because Werkzeug is being used directly without a hardened reverse proxy (e.g., Nginx/Apache denying dotfiles), hidden files in the web root may be served directly.
+- **Port `22/tcp` (SSH):** Standard Secure Shell service running OpenSSH.
+- **Port `8080/tcp` (HTTP):** Running `Werkzeug/3.0.1 Python/3.12.3`, an active web service hosting the Byte Lotus guest-experience platform.
 - **Critical NSE Indicator (`http-git`):** Nmap's `http-git` script automatically detected an exposed Git repository at `http://10.48.139.10:8080/.git/` with the commit message `"initial Byte Lotus guest platform"`. This becomes our primary enumeration and exploitation target.
 
 ---
 
 ## Phase 2: Web Inspection & Directory Enumeration
+With port 8080 identified as our primary attack surface, I inspect the web application. Rather than relying solely on noisy automated fuzzers that generate extensive log entries, I manually check for sensitive developer metadata folders often left behind during rapid deployments.
 
 ### Step 2.1 — Manual Web Application Inspection
 
@@ -136,24 +107,9 @@ find / -iname "common.txt" 2>/dev/null
 - `curl -sL ... | bash` — Silently fetches (`-s`) and follows redirects (`-L`) for the official `feroxbuster` Linux installer script and executes it.
 - `find / -iname "common.txt" 2>/dev/null` — Searches the local filesystem (case-insensitively) for the `common.txt` directory-enumeration wordlist while suppressing permission-denied noise (`2>/dev/null`).
 
-**Evidence (Screenshot & Captured Output):**
+**Evidence & Captured Output:**
 
 ![Installing feroxbuster](images/04-feroxbuster-install.png)
-
-```text
-[+] Installing feroxbuster to /root!
-[=] Found 64-bit Linux, downloading from https://github.com/epi052/feroxbuster/releases/latest/download/x86_64-linux-feroxbuster.zip
-[=] Found Noto Emoji Font, skipping install
-[+] Installed feroxbuster
-    [-] path: /root/feroxbuster
-    [-] version: 2.14.0
-
-/usr/local/share/theHarvester/theHarvester/data/wordlists/general/common.txt
-/usr/local/share/pipx/venvs/theharvester/lib/python3.12/site-packages/theHarvester/data/wordlists/general/common.txt
-/usr/share/dirb/wordlists/common.txt
-/usr/share/wordlists/dirb/common.txt
-/usr/share/wordlists/SecLists/Discovery/Web-Content/common.txt
-```
 
 **Findings & Analysis:**
 - `feroxbuster` v`2.14.0` was installed directly into `/root/feroxbuster` (which is not in the default `$PATH`, so `/root` must be appended to `$PATH` before invoking `feroxbuster`).
@@ -177,24 +133,9 @@ feroxbuster -u http://10.48.139.10:8080 -w /usr/share/wordlists/SecLists/Discove
 - `-u http://10.48.139.10:8080` — Specifies the target base URL.
 - `-w /usr/share/wordlists/SecLists/Discovery/Web-Content/common.txt` — Specifies the wordlist (`4,657` entries). By default, `feroxbuster` uses 50 threads, follows recursion up to depth 4, and auto-filters wildcard/404-like responses.
 
-**Evidence (Screenshot & Captured Output):**
+**Evidence & Captured Output:**
 
 ![Feroxbuster scan results](images/05-feroxbuster-scan.png)
-
-```text
-Target Url            http://10.48.139.10:8080/
-In-Scope Url          10.48.139.10
-Threads               50
-Wordlist              /usr/share/wordlists/SecLists/Discovery/Web-Content/common.txt
-Status Codes          All Status Codes
-Timeout (secs)        7
-Recursion Depth       4
-
-Auto-filtering found 1l 3w 13c-like response and created new filter
-200      GET        1l        2w       21c http://10.48.139.10:8080/.git/HEAD
-200      GET       52l      218w     2554c http://10.48.139.10:8080/
-[####################] - 9s     4657/4657   0s      found:2
-```
 
 **Findings & Analysis:**
 - `feroxbuster` tested all `4,657` paths in `9` seconds (automatically filtering the server's `13`-byte 404/error responses).
@@ -261,25 +202,9 @@ git-dumper http://10.48.139.10:8080/.git loot
 - `pip install --upgrade pip` — Upgrades `pip` from `23.0.1` to `25.0.1` before running the tool.
 - `git-dumper http://10.48.139.10:8080/.git loot` — Targets the exposed `.git` URL and writes the reconstructed repository and checked-out files into `./loot`.
 
-**Evidence (Screenshot & Captured Output):**
+**Evidence & Captured Output:**
 
 ![Running git-dumper](images/07-git-dumper-run.png)
-
-```text
-[-] Testing http://10.48.139.10:8080/.git/HEAD [200]
-[-] Testing http://10.48.139.10:8080/.git/ [200]
-[-] Fetching .git recursively
-[-] Fetching http://10.48.139.10:8080/.git/ [200]
-[-] Fetching http://10.48.139.10:8080/.git/.gitignore [404]
-[-] http://10.48.139.10:8080/.git/.gitignore responded with status code 404
-[-] Fetching http://10.48.139.10:8080/.git/HEAD [200]
-[-] Fetching http://10.48.139.10:8080/.git/description [200]
-[-] Fetching http://10.48.139.10:8080/.git/COMMIT_EDITMSG [200]
-[-] Fetching http://10.48.139.10:8080/.git/branches/ [200]
-[-] Fetching http://10.48.139.10:8080/.git/objects/ [200]
-[-] Fetching http://10.48.139.10:8080/.git/logs/ [200]
-[-] Fetching http://10.48.139.10:8080/.git/config [200]
-```
 
 **Findings & Analysis:**
 - Both `/.git/HEAD` and `/.git/` returned `HTTP 200 OK` (with directory listing enabled on `/.git/`), allowing `git-dumper` to recursively download `description`, `COMMIT_EDITMSG`, `branches/`, `objects/`, `logs/`, and `config`.
@@ -300,19 +225,9 @@ git-dumper http://10.48.139.10:8080/.git loot
 ls -la loot
 ```
 
-**Evidence (Screenshot & Captured Output):**
+**Evidence & Captured Output:**
 
 ![Loot folder contents](images/08-loot-folder.png)
-
-```text
-total 24
-drwxr-xr-x  3 root root 4096 Nov 27 10:09 .
-drwx------ 48 root root 4096 Nov 27 10:09 ..
-drwxr-xr-x  7 root root 4096 Nov 27 10:09 .git
--rw-r--r--  1 root root  238 Nov 27 10:09 README.md
--rw-r--r--  1 root root  263 Nov 27 10:09 app.js
--rw-r--r--  1 root root 2554 Nov 27 10:09 index.html
-```
 
 **Findings & Analysis:**
 - `index.html` (`2,554` bytes) matches the exact `Content-Length: 2554` observed during the Phase 1 Nmap HTTP fingerprint, confirming we recovered the live web root's source repository.
@@ -330,15 +245,11 @@ drwxr-xr-x  7 root root 4096 Nov 27 10:09 .git
 cat loot/README.md
 ```
 
-**Evidence (Screenshot & Captured Output):**
+**Evidence & Captured Output:**
 
 ![Flag found](images/09-flag-found.png)
 
 ```text
-# Byte Lotus – Guest Experience Platform
-
-Internal staging repository for the guest app and concierge personalization service. Do not deploy this folder to production.
-
 Staging flag (remove before launch): THM{byt3_l0tus_n3v3r_f0rg3ts}
 ```
 
